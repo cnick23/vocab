@@ -1693,6 +1693,9 @@ input:-webkit-autofill:focus{
   height:100dvh;
 }
 
+/* Part-of-speech pill on the first clue, example sentence on reveal */
+.clue-label .pos-pill{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:999px;font-size:9px;letter-spacing:.08em;text-transform:lowercase;background:var(--accent-bg);color:var(--accent);font-family:var(--mono);font-weight:600;vertical-align:1px}
+.ety-example{font-style:normal}
 </style>
 </head>
 <body>
@@ -1776,7 +1779,7 @@ input:-webkit-autofill:focus{
     </div>
     <div id="feedback" class="feedback neutral"></div>
     <div id="etymology" style="display:none">
-      <div class="etymology"><div class="ety-label">Etymology</div><div class="ety-body" id="ety-body"></div></div>
+      <div class="etymology"><div class="ety-label">Etymology</div><div class="ety-body" id="ety-body"></div><div id="ety-example-wrap" style="display:none"><div class="ety-label" style="margin-top:10px">In use</div><div class="ety-example" id="ety-example"></div></div></div>
     </div>
     <!-- Inline TTS speed dot-picker — visible after word reveal -->
     <div id="speed-inline" class="speed-inline">
@@ -2418,7 +2421,8 @@ function renderClues(animateLast){
       return `<div class="clue-label">clue ${i} — hidden (Blind)</div>`+
              `<div class="clue-body" style="color:var(--ink-3);font-style:italic;font-family:var(--serif)">— — —</div>`;
     }
-    return `<div class="clue-label">clue ${i}</div><div class="clue-body">${esc(getClueText(S.word,getActiveDiff(),i))}</div>`;
+    const pos=i===1&&S.word.part_of_speech?`<span class="pos-pill">${esc(String(S.word.part_of_speech))}</span>`:'';
+    return `<div class="clue-label">clue ${i}${pos}</div><div class="clue-body">${esc(getClueText(S.word,getActiveDiff(),i))}</div>`;
   }
   if(animateLast&&area.children.length===S.clue-1){
     // Dim all existing clues, append new one with animation
@@ -2782,7 +2786,7 @@ function endRound(outcome,subtype){
   } else {
     setFb(`The word was <span class="answer-word">${we}</span> ${tb}`+(outcome==='conceded'?' (conceded)':''),'neutral',true);
   }
-  $('etymology').style.display='block';$('ety-body').textContent=w.etymology;
+  showReveal(w);
   if(outcome==='correct')renderSwap();
   // Adaptive difficulty
   if(!S.inGrudge&&!S.inSRS&&!S.inBonus&&!S.pitiableActive){
@@ -2954,7 +2958,7 @@ function restart(){
 /* ── Word Swap ── */
 function renderSwap(){
   const area=$('word-swap-area');area.style.display='block';
-  if(!getApiKey()){area.innerHTML=`<div class="word-swap"><div class="ws-label">Word Swap Drill</div><p class="ws-no-key">Add a Gemini API key in \u2699 Settings to unlock contextual practice sentences.</p></div>`;return}
+  if(!getApiKey()&&!pickStoredSwap(S.word)){area.innerHTML=`<div class="word-swap"><div class="ws-label">Word Swap Drill</div><p class="ws-no-key">Add a Gemini API key in \u2699 Settings to unlock contextual practice sentences.</p></div>`;return}
   area.innerHTML=`<div class="word-swap"><div class="ws-label">Word Swap Drill</div><button id="ws-start" style="margin-top:4px">Generate sentence</button></div>`;
   $('ws-start').onclick=startSwap;
 }
@@ -2976,13 +2980,29 @@ async function startSwap(){
 }
 function checkSwap(target){
   const inp=norm($('ws-in').value),fb=$('ws-fb');if(!inp)return;
-  if(inp===norm(target)){fb.className='ws-fb good';fb.textContent=`Well done \u2014 "${target}" fits perfectly.`;$('ws-check').disabled=true;$('ws-in').disabled=true}
+  if(inp===norm(target)||morphMatch(inp,norm(target))){fb.className='ws-fb good';fb.textContent=`Well done \u2014 "${target}" fits perfectly.`;$('ws-check').disabled=true;$('ws-in').disabled=true}
   else if(closeEnough(inp,norm(target))){fb.className='ws-fb bad';fb.textContent='Almost \u2014 check your spelling.';if(!isTouchDevice()){try{$('ws-in').select()}catch{}}}
   else{fb.className='ws-fb bad';fb.textContent=`Not quite \u2014 the word is "${target}".`;$('ws-check').disabled=true;$('ws-in').disabled=true}
+}
+/* ── Stored sentences (words.json `sentences`) ── */
+function wordSentences(w,type){return Array.isArray(w&&w.sentences)?w.sentences.filter(x=>x&&x.type===type&&typeof x.text==='string'):[]}
+function pickExample(w){const ex=['formal','business','casual'].flatMap(t=>wordSentences(w,t));return ex.length?ex[Math.floor(Math.random()*ex.length)].text:''}
+/* A random stored swap sentence, avoiding `avoid` (the one just shown) when possible. */
+function pickStoredSwap(w,avoid){
+  const sw=wordSentences(w,'swap').filter(x=>/\[[^\]]+\]/.test(x.text));if(!sw.length)return null;
+  const rest=sw.filter(x=>x.text!==avoid),list=rest.length?rest:sw;
+  return list[Math.floor(Math.random()*list.length)].text;
+}
+function showReveal(w){
+  $('etymology').style.display='block';$('ety-body').textContent=w.etymology||'';
+  const ex=pickExample(w);$('ety-example').textContent=ex;$('ety-example-wrap').style.display=ex?'block':'none';
 }
 /* Model output is untrusted: escape all of it, then mark up the [bracketed] phrase. */
 function swapHTML(sent){return esc(sent).replace(/\[([^\]]+)\]/,(_,p)=>`<span class="ws-bracket">${p}</span>`)}
 async function fetchSwap(word,def){
+  // Stored sentences from words.json: no API call, works offline.
+  const stored=S.word&&S.word.word===word?pickStoredSwap(S.word,S.lastSwap):null;
+  if(stored){S.lastSwap=stored;return stored}
   const k=getApiKey();if(!k)return null;
   // Snapshot the current word so a slow response for an old word can't write
   // into a newer word's UI.
@@ -3371,7 +3391,7 @@ function useLifeline(key){
     S.wrongWords.push({word:S.word.word,tier:S.tier,def:getDefClue(S.word),ety:S.word.etymology,out:'passed'});
     updateHeader();updateProgress();
     setFb('Word skipped via Free Pass \u2014 added to review list.','neutral');
-    $('etymology').style.display='block';$('ety-body').textContent=S.word.etymology;
+    showReveal(S.word);
     stopSpeedTimer();updateBtns();
   } else if(key==='streak_shield'){
     S.streakShielded=true;setFb('Streak Shield active \u2014 next streak reset will be blocked.','neutral');
