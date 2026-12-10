@@ -1982,8 +1982,8 @@ const MODS={
   free_pass:   {name:'Free Pass',  type:'lifeline',cost:28,desc:'Skip this word · no streak penalty · added to review list'},
   streak_shield:{name:'Streak Shield',type:'lifeline',cost:35,desc:'One-time protection: next streak reset is blocked (lasts this session)'},
   /* ── Vows ── */
-  blind:        {name:'Blind',        type:'vow', cost:0, desc:'All clues are hidden. 2\xd7 point multiplier on correct answers. A true test of memory.'},
-  sudden_death: {name:'Sudden Death', type:'vow', cost:0, desc:'Start with 0 lives. One wrong word ends the run. 2\xd7 point multiplier.'},
+  blind:        {name:'Blind',        type:'vow', cost:0, desc:'Every other clue (2nd, 4th, 6th…) is hidden. 2\xd7 point multiplier on correct answers. A true test of memory.'},
+  sudden_death: {name:'Sudden Death', type:'vow', cost:0, desc:'One life only. One wrong word ends the run. 2\xd7 point multiplier.'},
   no_bailouts:  {name:'No Bailouts',  type:'vow', cost:0, desc:'Disables the Path to Recovery screen. 1.5\xd7 point multiplier.'},
   suffering_2:  {name:'Suffering II', type:'vow', cost:0, desc:'Flat 30% point penalty applied at session end if accuracy falls below 60%.'},
   degradation:  {name:'Degradation',  type:'vow', cost:0, desc:'Words you haven\'t seen in 14+ days appear with one fewer clue than normal.'},
@@ -2079,7 +2079,6 @@ const setWordsUrl=u=>{const c=loadCfg();c.wordsUrl=u;saveCfg(c)};
 const getThemePref=()=>loadCfg().theme||'';
 const setThemePref=t=>{const c=loadCfg();c.theme=t;saveCfg(c)};
 const WORDS_CACHE_KEY='wp-words-v2';
-const WORDS_CACHE_TTL=7*24*3600*1000;
 const BANK_KEY='wp-bank-v1',EMOD_KEY='wp-emod-v1',ECURSE_KEY='wp-ecurse-v1',EVOW_KEY='wp-evow-v1',ARCHIVE_KEY='wp-archive-v1',HSCORE_KEY='wp-hscore-v1',HISTORY_KEY='wp-history-v1';
 const getBank=()=>{try{return parseInt(localStorage.getItem(BANK_KEY))||0}catch{return 0}};
 const saveBank=v=>{try{localStorage.setItem(BANK_KEY,String(v))}catch{}};
@@ -2107,18 +2106,7 @@ function scheduleWord(key,out){
   e.dueDate=n+e.interval*DAY;s[key]=e;saveSRS(s);
 }
 
-/* ── Theme ── */
-function applyTheme(pref){
-  if(pref==='dark'){document.documentElement.dataset.theme='dark';$('theme-toggle').textContent='☀'}
-  else if(pref==='light'){document.documentElement.dataset.theme='light';$('theme-toggle').textContent='☾'}
-  else{document.documentElement.dataset.theme='dark';$('theme-toggle').textContent='☀'}
-}
-function toggleTheme(){
-  const cur=getThemePref();
-  const isDark=document.documentElement.dataset.theme==='dark'||(cur===''&&window.matchMedia('(prefers-color-scheme:dark)').matches);
-  const next=isDark?'light':'dark';
-  setThemePref(next);applyTheme(next);
-}
+/* Theme: handled by the style engine at the end of this script. */
 
 /* ── Clue helpers ── */
 function getClueCount(word,diff){
@@ -2126,7 +2114,9 @@ function getClueCount(word,diff){
   if(S.equippedVow==='degradation'&&word){
     const lex=loadLexicon(),lk=S.tier+':'+(word.word||word);
     const entry=lex[lk];
-    if(entry&&entry.lastDate&&(Date.now()-entry.lastDate)>14*86400000)base=Math.max(1,base-1);
+    // lastDate is only set on a repeat solve; fall back to the first-solve date
+    const seenAt=entry&&(entry.lastDate||entry.date);
+    if(seenAt&&(Date.now()-seenAt)>14*86400000)base=Math.max(1,base-1);
   }
   return base;
 }
@@ -2209,7 +2199,12 @@ const S={
   _prevScore:0,
   /* archive state */
   precisionBufferUsed:false,
+  /* true once the end screen is shown; unlocks the shop for the next run */
+  sessionOver:false,
 };
+/* Session modifiers and settings are locked from the first finished round
+   until the session ends. */
+const sessionLocked=()=>S.played>0&&!S.sessionOver;
 
 /* ── Persistence (lexicon + grudge) ── */
 const LEX_KEY='wp-lex-v1',GRUDGE_KEY='wp-grudge-v1',SESSION_KEY='wp-session-v1';
@@ -2230,10 +2225,7 @@ function calcLives(rounds){
 
 /* ── Init ── */
 async function init(){
-  // Default to dark; only override if user has explicitly chosen light
-  const savedTheme = getThemePref();
-  applyTheme(savedTheme || 'dark');
-  if (!savedTheme) setThemePref('dark');
+  // Theme + style are restored by the style engine (applyStyleTheme) below.
   // New page load = new session
   incSessionId();
   S.bank=getBank();S.equippedMod=getEquipped();S.equippedCurse=getEquippedCurse();S.equippedVow=getEquippedVow();S._prevScore=0;
@@ -2244,67 +2236,90 @@ async function init(){
   updateBankDisplay();
   S.difficulty=getStartDiff();
   S.totalRounds=getTotalRounds();
-  S.maxLives=calcLives(S.totalRounds);S.lives=S.maxLives;
-  // Sudden death vow: 0 lives
-  if(S.equippedVow==='sudden_death'){S.maxLives=0;S.lives=0;}
-  S.queues={easy:shuffle(range(TIERS.easy.length)),medium:shuffle(range(TIERS.medium.length)),hard:shuffle(range(TIERS.hard.length))};
-  S.cursor={easy:0,medium:0,hard:0};
-  // Load grudge queue. Skip entries from the immediately preceding session
-  // so a grudge word doesn't surface in the very next session.
-  const _sid=getSessionId();
-  const gData=loadGrudge().filter(g=>!g.sessionId||(_sid-g.sessionId>=2));
-  S.grudgeQ=[];
-  for(const g of gData){const wo=TIERS[g.tier]?.find(x=>x.word===g.word);if(wo)S.grudgeQ.push({tier:g.tier,word:wo})}
-  S.grudgesAttempted=S.grudgeQ.length;
-  if(S.grudgeQ.length){$('grudge-banner').textContent=`⚔ ${S.grudgeQ.length} grudge word${S.grudgeQ.length>1?'s':''} waiting — face them first.`;$('grudge-banner').style.display='block'}
-  // Load SRS due words
-  const due=getDueWords();
-  if(due.length){
-    const srsPairs=[];
-    for(const k of shuffle(due)){
-      const ci=k.indexOf(':');if(ci<0)continue;
-      const t=k.slice(0,ci),w=k.slice(ci+1);
-      const wo=TIERS[t]?.find(x=>x.word===w);
-      if(wo)srsPairs.push({tier:t,word:wo,fromSRS:true});
-    }
-    // Merge into grudge queue after grudge words (grudge first, then SRS)
-    S.grudgeQ=[...S.grudgeQ,...srsPairs];
-    if(srsPairs.length){
-      const existing=$('grudge-banner').textContent;
-      const srsNote=`${srsPairs.length} word${srsPairs.length!==1?'s':''} due for spaced review.`;
-      $('grudge-banner').textContent=existing?existing+` · ${srsNote}`:`📚 ${srsNote}`;
-      $('grudge-banner').style.display='block';
-    }
-  }
+  setupLives();
   refreshDiffPicker();refreshRoundsBtns();
   $('api-key-input').value=getApiKey();
   refreshSpeedPicker();
-  // Wait for the words DB so the first word the player sees is from the full
-  // dataset, not the inline 50-word fallback that would get replaced moments later.
+  // Load the words DB before building any queue. Grudge and SRS entries are
+  // looked up by word in TIERS, so building them against the inline fallback
+  // list would silently drop every word that only exists in the full DB.
   try{await loadWordsDB()}catch{}
   rebuildQueues();
+  loadReviewQueue();
   pickWord();render();renderLives();focus();
+}
+
+/* Lives for the current session (Sudden Death = a single life). */
+function setupLives(){
+  S.maxLives=S.equippedVow==='sudden_death'?1:calcLives(S.totalRounds);
+  S.lives=S.maxLives;
+}
+
+/* A vow or curse changed before the first round: re-apply lives, guesses and
+   the clue view to the word already on screen. */
+function applyPreSessionMods(){
+  if(S.played>0||S.locked||!S.word)return;
+  setupLives();setGuessPool();render();
+}
+
+/* Build the review queue: grudge words first, then SRS words that are due.
+   Grudge entries from the immediately preceding session are skipped so a
+   grudge word doesn't surface in the very next session. */
+function loadReviewQueue(){
+  const sid=getSessionId(),seen=new Set(),q=[];
+  for(const g of loadGrudge()){
+    if(g.sessionId&&sid-g.sessionId<2)continue;
+    const k=g.tier+':'+g.word;if(seen.has(k))continue;
+    const wo=TIERS[g.tier]?.find(x=>x.word===g.word);
+    if(wo){seen.add(k);q.push({tier:g.tier,word:wo})}
+  }
+  const grudgeCount=q.length;
+  for(const k of shuffle(getDueWords())){
+    if(seen.has(k))continue;
+    const ci=k.indexOf(':');if(ci<0)continue;
+    const t=k.slice(0,ci),w=k.slice(ci+1);
+    const wo=TIERS[t]?.find(x=>x.word===w);
+    if(wo){seen.add(k);q.push({tier:t,word:wo,fromSRS:true})}
+  }
+  const srsCount=q.length-grudgeCount;
+  S.grudgeQ=q;S.grudgesAttempted=grudgeCount;
+  const parts=[];
+  if(grudgeCount)parts.push(`⚔ ${grudgeCount} grudge word${grudgeCount>1?'s':''} waiting — face them first.`);
+  if(srsCount)parts.push(`${grudgeCount?'':'📚 '}${srsCount} word${srsCount!==1?'s':''} due for spaced review.`);
+  const b=$('grudge-banner');
+  if(parts.length){b.textContent=parts.join(' · ');b.style.display='block'}
+  else b.style.display='none';
 }
 
 const fmtRate=r=>r.toFixed(2).replace(/\.?0+$/,'');
 
-async function loadWordsDB(){
+/* Words DB: use the cached copy right away if there is one, and refresh the
+   cache from the network in the background so edits to words.json show up on
+   the next page load. With no cache, wait for the network. The cache write is
+   kept separate so a full localStorage can't stop fresh data being used. */
+async function fetchWordsDB(){
+  const url=getWordsUrl();if(!url)throw new Error('No words URL');
+  const ctrl=new AbortController(),to=setTimeout(()=>ctrl.abort(),8000);
   try{
-    const cached=localStorage.getItem(WORDS_CACHE_KEY);
-    if(cached){
-      const{ts,data}=JSON.parse(cached);
-      if(Date.now()-ts<WORDS_CACHE_TTL){applyWordData(data);return}
-    }
-  }catch{}
-  const url=getWordsUrl();if(!url)return;
-  try{
-    const r=await fetch(url);
+    const r=await fetch(url,{cache:'no-cache',signal:ctrl.signal});
     if(!r.ok)throw new Error(`HTTP ${r.status}`);
     const data=await r.json();
-    if(!data.easy||!data.medium||!data.hard)throw new Error('Invalid format');
-    localStorage.setItem(WORDS_CACHE_KEY,JSON.stringify({ts:Date.now(),data}));
-    applyWordData(data);
-  }catch(e){console.warn('Word database:',e.message)}
+    if(!Array.isArray(data.easy)||!Array.isArray(data.medium)||!Array.isArray(data.hard))throw new Error('Invalid format');
+    try{localStorage.setItem(WORDS_CACHE_KEY,JSON.stringify({ts:Date.now(),data}))}
+    catch(e){console.warn('Word database: cache not saved:',e.message)}
+    return data;
+  }finally{clearTimeout(to)}
+}
+async function loadWordsDB(){
+  let cached=null;
+  try{const c=localStorage.getItem(WORDS_CACHE_KEY);if(c)cached=JSON.parse(c).data}catch{}
+  if(cached){
+    applyWordData(cached);
+    fetchWordsDB().catch(e=>console.warn('Word database refresh:',e.message));
+    return;
+  }
+  try{applyWordData(await fetchWordsDB())}
+  catch(e){console.warn('Word database:',e.message)}
 }
 function applyWordData(data){
   if(data.easy?.length)TIERS.easy=data.easy;
@@ -2328,26 +2343,31 @@ function getActiveDiff(){
 function tierToDiff(t){return t==='easy'?'easy':t==='medium'?'medium':'hard'}
 
 function pickWord(){
-  if(S.grudgeQ.length>0&&!S.inBonus){
+  const softPivot=S.pitiableActive&&S.pitiableOption==='b';
+  if(S.grudgeQ.length>0&&!S.inBonus&&!S.pitiableActive){
     const n=S.grudgeQ.shift();S.word=n.word;S.tier=n.tier;
     S.inGrudge=!n.fromSRS;
     S.inSRS=!!n.fromSRS;
   } else {
     S.inGrudge=false;
     S.inSRS=false;
-    const vt=VOCAB_TIER[S.difficulty]||'medium';
+    // Soft Pivot promises an easier word, so always draw from the easy tier
+    const vt=softPivot?'easy':(VOCAB_TIER[S.difficulty]||'medium');
     if(S.cursor[vt]>=S.queues[vt].length){S.queues[vt]=shuffle(range(TIERS[vt].length));S.cursor[vt]=0}
     S.word=TIERS[vt][S.queues[vt][S.cursor[vt]++]];S.tier=vt;
   }
-  const diff=getActiveDiff();
-  S.maxGuesses=S.inBonus?2:GUESS_POOL[diff]||3;
-  if(S.equippedCurse==='iron_clue')S.maxGuesses=1;
-  S.guessesLeft=S.maxGuesses;
+  setGuessPool();
   S.clue=1;S.hadWrong=false;S.locked=false;
   if(S.pitiableActive&&S.pitiableOption==='a'){S.clue=2}
   // Check lexicon for seenBefore
   const lex=loadLexicon(),lk=S.tier+':'+S.word.word;
   S.seenBefore=!!lex[lk];
+}
+
+function setGuessPool(){
+  S.maxGuesses=S.inBonus?2:GUESS_POOL[getActiveDiff()]||3;
+  if(S.equippedCurse==='iron_clue')S.maxGuesses=1;
+  S.guessesLeft=S.maxGuesses;
 }
 
 /* ── Motivational inline ── */
@@ -2398,7 +2418,7 @@ function renderClues(animateLast){
       return `<div class="clue-label">clue ${i} — hidden (Blind)</div>`+
              `<div class="clue-body" style="color:var(--ink-3);font-style:italic;font-family:var(--serif)">— — —</div>`;
     }
-    return `<div class="clue-label">clue ${i}</div><div class="clue-body">${esc(getClueText(S.word,S.difficulty,i))}</div>`;
+    return `<div class="clue-label">clue ${i}</div><div class="clue-body">${esc(getClueText(S.word,getActiveDiff(),i))}</div>`;
   }
   if(animateLast&&area.children.length===S.clue-1){
     // Dim all existing clues, append new one with animation
@@ -2419,9 +2439,9 @@ function renderClues(animateLast){
     }
     // Free Final Clue archive: append last clue as faded hint (if not already on last clue)
     if(loadArchive().free_final_clue){
-      const total=getClueCount(S.word,S.difficulty);
+      const total=getClueCount(S.word,getActiveDiff());
       if(S.clue<total){
-        const lastText=getClueText(S.word,S.difficulty,total);
+        const lastText=getClueText(S.word,getActiveDiff(),total);
         const hint=document.createElement('div');
         hint.className='clue final-clue-hint';
         hint.innerHTML=`<div class="clue-label">final clue (hint)</div><div class="clue-body">${esc(lastText)}</div>`;
@@ -2492,7 +2512,7 @@ function updateProgress(){
   $('progress-label').textContent=`${S.played} of ${S.totalRounds} runs complete`;
 }
 function updateBtns(){
-  const maxClues=S.word?getClueCount(S.word,S.difficulty):5;
+  const maxClues=S.word?getClueCount(S.word,getActiveDiff()):5;
   $('standard-btn').disabled=S.locked||S.guessesLeft<=0;
   $('premium-btn').disabled=S.locked||S.score<2;
   $('concede-btn').disabled=S.locked;
@@ -2509,7 +2529,7 @@ function updateBtns(){
     let label='Next word \u2192';
     if(S.inBonus||S.lives<=0)label='See results \u2192';
     if(S.played>=S.totalRounds&&S.lives>0&&!S.inBonus)label='Bonus Round \u2192';
-    if(S.lives<=0&&!S.pitiable&&S.score<=5)label='Path to Recovery \u2192';
+    if(S.lives<=0&&pityAllowed())label='Path to Recovery \u2192';
     $('next-word-btn').textContent=label;
   }
   // Play-again top btn: show when all rounds done OR lives gone
@@ -2684,7 +2704,7 @@ function handlePremium(){
 }
 function handleConcede(){if(S.locked)return;startSessionTimer();S.concedeCount++;endRound('conceded');}
 function handleNextClue(){
-  const maxClues=getClueCount(S.word,S.difficulty);
+  const maxClues=getClueCount(S.word,getActiveDiff());
   if(S.locked||S.clue>=maxClues)return;
   startSessionTimer();
   S.clue++;
@@ -2696,6 +2716,9 @@ function handleNextClue(){
 /* ── End round ── */
 function endRound(outcome,subtype){
   S.locked=true;S.played++;stopSpeedTimer();
+  // A bought buff lasts one session: once the first round is played, clear the
+  // saved copy so the next session (Play again or a reload) doesn't get it free.
+  if(S.played===1&&S.equippedMod)saveEquipped('');
   let fv=(FV[getActiveDiff()]||FV.medium)[S.clue-1]||1;
   // Modifier effects on fv
   if(S.equippedMod==='double_down'&&S.clue<=2)fv*=2;
@@ -2707,7 +2730,13 @@ function endRound(outcome,subtype){
   if(outcome==='correct'){
     // Mnemonic Mastery archive: +2 for previously struggled words
     const archive=loadArchive();
-    if(archive.mnemonic_mastery){const lex=loadLexicon(),lk=S.tier+':'+w.word;if(lex[lk]&&lex[lk].count>0)fv+=2;}
+    if(archive.mnemonic_mastery){
+      // "Struggled or missed" = a past miss in SRS, or a past solve that took 3+ clues
+      const lk=S.tier+':'+w.word,srs=loadSRS()[lk],lx=loadLexicon()[lk];
+      const missedBefore=!!(srs&&srs.lapses>0);
+      const struggledBefore=!!(lx&&(lx.lastClue??lx.clue)>=3);
+      if(missedBefore||struggledBefore)fv+=2;
+    }
     addPts(fv);
     // Momentum bonus
     if(S.equippedMod==='momentum'&&S.streak>0)addPts(S.streak);
@@ -2747,7 +2776,7 @@ function endRound(outcome,subtype){
   const we=esc(w.word),tb=ttsBtn(w.word,true);
   if(outcome==='correct'){
     const varNote=subtype==='variant'?' <span style="font-size:13px;color:var(--ink-2)">(variant accepted)</span>':'';
-    const maxClues=getClueCount(w,S.difficulty);
+    const maxClues=getClueCount(w,getActiveDiff());
     showMotivInline(getMotivMsg(S.clue,S.hadWrong,maxClues));
     setFb(`Correct \u2014 <span class="answer-word">${we}</span> ${tb}${varNote}\u00a0+${fv} pts`,'good',true);
   } else {
@@ -2757,7 +2786,7 @@ function endRound(outcome,subtype){
   if(outcome==='correct')renderSwap();
   // Adaptive difficulty
   if(!S.inGrudge&&!S.inSRS&&!S.inBonus&&!S.pitiableActive){
-    const maxClues=getClueCount(w,S.difficulty);
+    const maxClues=getClueCount(w,getActiveDiff());
     const perf=outcome==='correct'?(maxClues-S.clue)/(maxClues-1):0;
     S.recent.push(perf);if(S.recent.length>5)S.recent.shift();
     if(S.recent.length>=3){
@@ -2792,7 +2821,7 @@ function nextWord(){
   if(S.pitiableActive){showEnd();return}
   if(S.lives<=0){
     // No Bailouts vow: skip pity entirely
-    if(!S.pitiable&&S.score<=5&&S.equippedVow!=='no_bailouts'){showPity();return}
+    if(pityAllowed()){showPity();return}
     showEnd();return;
   }
   if(S.played>=S.totalRounds){showBonusRound();return}
@@ -2830,6 +2859,7 @@ function showEnd(){
   closeAllModals();
   stopSessionTimer();
   const paBtn=$('play-again-top-btn');if(paBtn)paBtn.style.display='none';
+  S.sessionOver=true;S.equippedMod=getEquipped();
   ['clue-area','guess-pool','feedback','etymology','word-swap-area','round-nav','srs-banner','level-banner','grudge-banner','bonus-banner','footer-note','speed-inline','pity-screen'].forEach(id=>{const e=$(id);if(e)e.style.display='none'});
   ['#input-wrap','.guess-row','.nav-row','.session-row'].forEach(s=>{const e=document.querySelector(s)||$(s.replace('#',''));if(e)e.style.display='none'});
   $('kbd-hint').style.display='none';
@@ -2894,14 +2924,13 @@ function restart(){
   S.difficulty=getStartDiff();
   S.totalRounds=getTotalRounds();
   S.equippedMod=getEquipped();S.equippedCurse=getEquippedCurse();S.equippedVow=getEquippedVow();S._prevScore=0;
-  S.maxLives=calcLives(S.totalRounds);S.lives=S.maxLives;
-  if(S.equippedVow==='sudden_death'){S.maxLives=0;S.lives=0;}
+  setupLives();
   S.queues={easy:shuffle(range(TIERS.easy.length)),medium:shuffle(range(TIERS.medium.length)),hard:shuffle(range(TIERS.hard.length))};
   S.cursor={easy:0,medium:0,hard:0};
   Object.assign(S,{score:0,streak:0,best:0,played:0,solved:0,perfect:0,recent:[],
     roundsAt:{super_easy:0,easy:0,medium:0,hard:0,ultra_hard:0},wrongWords:[],locked:false,
     clueHits:[0,0,0,0,0,0,0,0],missCount:0,passCount:0,
-    lifeBought:false,inGrudge:false,inBonus:false,seenBefore:false,
+    lifeBought:false,inGrudge:false,inSRS:false,inBonus:false,seenBefore:false,sessionOver:false,
     grudgesSolved:0,grudgesAttempted:0,concedeCount:0,
     pitiable:false,pitiableActive:false,pitiableOption:null,trainingWord:null,
     streakShielded:false,safetyMissCount:0,lifelinesUsed:0,llRevealActive:false,
@@ -2909,12 +2938,6 @@ function restart(){
   S.equippedCurse=getEquippedCurse();
   $('ll-reveal-banner').style.display='none';
   S.bank=getBank();updateBankDisplay();
-  // Reload grudge queue (filtered by sessionId — see init for rationale)
-  const _sid=getSessionId();
-  const gData=loadGrudge().filter(g=>!g.sessionId||(_sid-g.sessionId>=2));
-  S.grudgeQ=[];
-  for(const g of gData){const wo=TIERS[g.tier]?.find(x=>x.word===g.word);if(wo)S.grudgeQ.push({tier:g.tier,word:wo})}
-  S.grudgesAttempted=S.grudgeQ.length;
   $('end-screen').style.display='none';$('pity-screen').style.display='none';closeAllModals();
   ['clue-area','guess-pool','feedback','footer-note'].forEach(id=>{const e=$(id);if(e)e.style.display=''});
   const iw=$('input-wrap');if(iw)iw.style.display='';
@@ -2923,7 +2946,8 @@ function restart(){
   const gr=$('guess-wrap');if(gr)gr.style.display='grid';
   $('kbd-hint').style.display='block';
   $('word-swap-area').innerHTML='';$('word-swap-area').style.display='none';$('etymology').style.display='none';
-  if(S.grudgeQ.length){$('grudge-banner').textContent=`⚔ ${S.grudgeQ.length} grudge word${S.grudgeQ.length>1?'s':''} waiting.`;$('grudge-banner').style.display='block'}
+  // Reload grudge + SRS review queue (same rules as a fresh page load)
+  loadReviewQueue();
   $('guess').value='';pickWord();render();renderLives();focus();
 }
 
@@ -2942,7 +2966,7 @@ async function startSwap(){
   if(!sent){area.innerHTML=`<div class="word-swap"><div class="ws-label">Word Swap Drill</div><p class="ws-no-key">Couldn't reach the API. Check your key in \u2699 Settings.</p></div>`;return}
   const m=sent.match(/\[([^\]]+)\]/);
   if(!m){area.innerHTML=`<div class="word-swap"><div class="ws-label">Word Swap Drill</div><p class="ws-no-key">Unexpected format. <button class="ws-skip" id="ws-retry">Retry</button></p></div>`;$('ws-retry').onclick=startSwap;return}
-  const disp=sent.replace(/\[[^\]]+\]/,`<span class="ws-bracket">${esc(m[1])}</span>`);
+  const disp=swapHTML(sent);
   area.innerHTML=`<div class="word-swap"><div class="ws-label">Word Swap Drill</div><div class="ws-sentence">${disp}</div><p class="ws-hint">Replace the underlined phrase with the word you just learned.</p><div class="ws-input-row"><input type="text" id="ws-in" placeholder="Your word\u2026" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" inputmode="text" enterkeyhint="done" style="font-family:var(--serif);font-size:16px"><button id="ws-check">Check</button></div><div id="ws-fb" class="ws-fb"></div><button class="ws-skip" id="ws-skip">Skip</button></div>`;
   $('ws-check').onclick=()=>checkSwap(w);
   $('ws-skip').onclick=()=>area.style.display='none';
@@ -2956,6 +2980,8 @@ function checkSwap(target){
   else if(closeEnough(inp,norm(target))){fb.className='ws-fb bad';fb.textContent='Almost \u2014 check your spelling.';if(!isTouchDevice()){try{$('ws-in').select()}catch{}}}
   else{fb.className='ws-fb bad';fb.textContent=`Not quite \u2014 the word is "${target}".`;$('ws-check').disabled=true;$('ws-in').disabled=true}
 }
+/* Model output is untrusted: escape all of it, then mark up the [bracketed] phrase. */
+function swapHTML(sent){return esc(sent).replace(/\[([^\]]+)\]/,(_,p)=>`<span class="ws-bracket">${p}</span>`)}
 async function fetchSwap(word,def){
   const k=getApiKey();if(!k)return null;
   // Snapshot the current word so a slow response for an old word can't write
@@ -2999,7 +3025,7 @@ function toggleSettings(){
   applySessionLock();
 }
 function applySessionLock(){
-  const inProgress=S.played>0;
+  const inProgress=sessionLocked();
   const lockMsg=inProgress?'Locked during a session \u2014 end the session to change.':'';
   document.querySelectorAll('#diff-picker .dp-dot').forEach(b=>b.disabled=inProgress);
   document.querySelectorAll('.rounds-opt').forEach(b=>b.disabled=inProgress);
@@ -3024,6 +3050,8 @@ function refreshRoundsBtns(){const r=S.totalRounds;document.querySelectorAll('.r
    ══════════════════════════════════════════ */
 
 /* ── Pity system ── */
+/* No Bailouts disables it, and Sudden Death means one wrong word ends the run. */
+function pityAllowed(){return !S.pitiable&&S.score<=5&&S.equippedVow!=='no_bailouts'&&S.equippedVow!=='sudden_death'}
 function showPity(){
   S.pitiable=true;
   ['clue-area','guess-pool','input-wrap','guess-wrap','nav-wrap','session-wrap','kbd-hint','feedback','etymology','footer-note'].forEach(id=>{const e=$(id);if(e)e.style.display='none'});
@@ -3208,7 +3236,7 @@ function updateBankDisplay(){
 function updateLifelinesBar(){
   const bar=$('lifelines-bar');if(!bar)return;
   const lifelines=Object.entries(MODS).filter(([,m])=>m.type==='lifeline');
-  if(S.locked||S.played===0||S.lifelinesUsed>=2){bar.style.display='none';return}
+  if(S.locked||S.sessionOver||S.lifelinesUsed>=2){bar.style.display='none';return}
   const affordable=lifelines.filter(([k,m])=>m.cost<=getBank());
   if(!affordable.length){bar.style.display='none';return}
   const rem=2-S.lifelinesUsed;
@@ -3227,7 +3255,7 @@ function switchShopTab(tab){
 function renderShop(){
   const bank=getBank();
   $('shop-bank-val').textContent=bank;
-  const inSession=S.played>0;
+  const inSession=sessionLocked();
   const buffs=Object.entries(MODS).filter(([,m])=>m.type==='buff');
   const curses=Object.entries(MODS).filter(([,m])=>m.type==='curse');
   const lifelines=Object.entries(MODS).filter(([,m])=>m.type==='lifeline');
@@ -3296,24 +3324,23 @@ function handleModClick(key){
   if(m.type==='lifeline'){
     if(S.lifelinesUsed>=2){alert('Max 2 lifelines per session.');return}
     if(bank<m.cost){alert(`Need ${m.cost} pts. Current bank: ${bank} pts.`);return}
-    if(!S.locked&&S.played>0)useLifeline(key);
-    else if(S.played===0)alert('Start a session first to use lifelines.');
+    if(!S.locked&&!S.sessionOver&&S.word)useLifeline(key);
     else alert('Lifelines can only be used during an active round (before answering).');
     return;
   }
   if(m.type==='vow'){
-    if(S.played>0){alert('Challenges lock once you start playing.');return}
+    if(sessionLocked()){alert('Challenges lock once you start playing.');return}
     S.equippedVow=S.equippedVow===key?'':key;
-    saveEquippedVow(S.equippedVow);renderShop();return;
+    saveEquippedVow(S.equippedVow);applyPreSessionMods();renderShop();return;
   }
   // Pre-session curse (free, 1 at a time)
   if(m.type==='curse'){
-    if(S.played>0){alert('Challenges lock once you start playing.');return}
-    if(S.equippedCurse===key){S.equippedCurse='';saveEquippedCurse('');renderShop();return}
-    S.equippedCurse=key;saveEquippedCurse(key);renderShop();return;
+    if(sessionLocked()){alert('Challenges lock once you start playing.');return}
+    S.equippedCurse=S.equippedCurse===key?'':key;
+    saveEquippedCurse(S.equippedCurse);applyPreSessionMods();renderShop();return;
   }
   // Pre-session buff (1 at a time, costs bank)
-  if(S.played>0){alert('Session modifiers lock once you start playing.');return}
+  if(sessionLocked()){alert('Session modifiers lock once you start playing.');return}
   if(S.equippedMod===key){S.equippedMod='';saveEquipped('');renderShop();return}
   if(m.cost>bank){alert(`Need ${m.cost} pts. Current bank: ${bank} pts.`);return}
   const nb=bank-m.cost;saveBank(nb);updateBankDisplay();
@@ -3334,11 +3361,12 @@ function useLifeline(key){
     fetchSwap(S.word.word,d).then(sent=>{
       if(!sent){area.innerHTML=`<div class="word-swap"><div class="ws-label">Context Flare</div><p class="ws-no-key">Couldn't fetch hint. API key needed in Settings.</p></div>`;return}
       const m2=sent.match(/\[([^\]]+)\]/);
-      const disp=m2?sent.replace(/\[[^\]]+\]/,`<span class="ws-bracket">${esc(m2[1])}</span>`):sent;
+      const disp=swapHTML(sent);
       area.innerHTML=`<div class="word-swap"><div class="ws-label">Context Flare (hint)</div><div class="ws-sentence">${disp}</div><p style="font-size:12px;color:var(--ink-3)">The word fits where the underlined phrase is.</p></div>`;
     });
   } else if(key==='free_pass'){
     S.locked=true;S.played++;S.roundsAt[S.difficulty]=(S.roundsAt[S.difficulty]||0)+1;
+    if(S.played===1&&S.equippedMod)saveEquipped(''); // buff used up (see endRound)
     // Free Pass: add to review list so player can study it
     S.wrongWords.push({word:S.word.word,tier:S.tier,def:getDefClue(S.word),ety:S.word.etymology,out:'passed'});
     updateHeader();updateProgress();
@@ -3374,9 +3402,9 @@ $('save-api-btn').onclick=()=>{setApiKey($('api-key-input').value.trim());$('sav
 
 // Rounds
 document.querySelectorAll('.rounds-opt').forEach(b=>b.onclick=()=>{
-  if(S.played>0)return;
+  if(sessionLocked())return;
   const n=+b.dataset.r;setTotalRounds(n);S.totalRounds=n;
-  S.maxLives=calcLives(n);S.lives=S.maxLives;
+  if(S.played===0)setupLives();
   refreshRoundsBtns();updateHeader();updateProgress();updateBtns();renderLives();
 });
 
@@ -3389,10 +3417,14 @@ document.addEventListener('click',e=>{
   if(tts&&tts.dataset.speak){speakWord(tts.dataset.speak);return}
   // Difficulty dot-picker
   const dd=e.target.closest('#diff-picker .dp-dot');
-  if(dd&&dd.dataset.d&&!dd.disabled&&S.played===0){
+  if(dd&&dd.dataset.d&&!dd.disabled&&!sessionLocked()){
     const d=dd.dataset.d;setStartDiff(d);S.difficulty=d;
     refreshDiffPicker();updateHeader();updateFooterNote();updateDeck();
-    pickWord();render();return;
+    if(S.played>0)return; // end screen: applies on Play again
+    // A review word stays put (its clues follow its own tier); only a regular
+    // word is re-drawn from the new tier, so no grudge/SRS word is lost.
+    if(S.inGrudge||S.inSRS){setGuessPool()}else{pickWord()}
+    render();return;
   }
   // Speed dot-picker
   const sd=e.target.closest('#speed-picker .dp-dot');
@@ -3436,8 +3468,11 @@ const STYLES = {
 };
 const STYLE_KEY='wp-style-v1';
 const STYLE_MODE_KEY='wp-stylemode-v1';
+// Saved style/mode; fall back to the older cfg.theme setting, then Arcade dark.
 let currentStyle = localStorage.getItem(STYLE_KEY)||'arcade';
-let currentMode  = localStorage.getItem(STYLE_MODE_KEY)||'dark';
+if(!STYLES[currentStyle]) currentStyle='arcade';
+let currentMode  = localStorage.getItem(STYLE_MODE_KEY)||getThemePref()||'dark';
+if(currentMode!=='dark'&&currentMode!=='light') currentMode='dark';
 
 function applyStyleTheme(style, mode){
   currentStyle = style;
@@ -3502,17 +3537,13 @@ function renderStylePicker(){
   if(lm) lm.classList.toggle('active', currentMode==='light');
 }
 
-// Override toggleTheme to use new system
 function toggleTheme(){
   const newMode = currentMode==='dark'?'light':'dark';
   applyStyleTheme(currentStyle, newMode);
 }
 
-// Patch: render style picker when opened
-const _spOrigOpen = window.openModal;
-window.addEventListener('DOMContentLoaded', ()=>{
-  // No-op: openModal is already defined, we patch via the button onclick
-});
+// Restore the saved style and light/dark mode on every page load.
+applyStyleTheme(currentStyle, currentMode);
 
 </script>
 </body>
