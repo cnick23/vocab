@@ -1696,6 +1696,19 @@ input:-webkit-autofill:focus{
 /* Part-of-speech pill on the first clue, example sentence on reveal */
 .clue-label .pos-pill{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:999px;font-size:9px;letter-spacing:.08em;text-transform:lowercase;background:var(--accent-bg);color:var(--accent);font-family:var(--mono);font-weight:600;vertical-align:1px}
 .ety-example{font-style:normal}
+/* Margin Call alert + liquidation, drilled mark */
+.margin-call{margin:.75rem 0;padding:12px 16px;border:1px solid var(--bad);background:var(--bad-bg);color:var(--bad);border-radius:var(--r);animation:mcPulse 1.2s ease-in-out 2}
+.margin-call .mc-text{font-size:14px;line-height:1.5;margin-bottom:10px}
+.margin-call .mc-btns{display:flex;gap:8px;flex-wrap:wrap}
+.margin-call .mc-accept{background:var(--bad);color:#fff;border:none}
+.margin-call .mc-decline{background:transparent;color:var(--bad);border:1px solid var(--bad)}
+@keyframes mcPulse{0%,100%{box-shadow:0 0 0 0 transparent}50%{box-shadow:0 0 18px 2px var(--bad-bg)}}
+#bank-stat.liquidated{color:var(--bad)!important;animation:liqShake .5s ease-in-out 2}
+@keyframes liqShake{0%,100%{transform:translateX(0)}20%{transform:translateX(-4px)}40%{transform:translateX(4px)}60%{transform:translateX(-3px)}80%{transform:translateX(3px)}}
+.liq-flash{position:absolute;left:50%;top:100%;transform:translateX(-50%);font-size:9px;font-weight:700;letter-spacing:.12em;color:var(--bad);white-space:nowrap;opacity:0;pointer-events:none}
+.liq-flash.show{animation:liqPop 1.8s ease-out forwards}
+@keyframes liqPop{0%{opacity:0;transform:translate(-50%,-4px)}15%{opacity:1;transform:translate(-50%,2px)}75%{opacity:1}100%{opacity:0;transform:translate(-50%,8px)}}
+.lex-drilled{display:inline-block;margin-top:3px;padding:1px 6px;border-radius:999px;font-size:9px;text-transform:uppercase;letter-spacing:.08em;background:var(--good-bg);color:var(--good)}
 </style>
 </head>
 <body>
@@ -1726,7 +1739,7 @@ input:-webkit-autofill:focus{
       <div class="gh-stats">
         <div><div class="stat-label">Score</div><div class="stat-value" id="score">0</div></div>
         <div><div class="stat-label">Streak</div><div class="stat-value" id="streak">0</div></div>
-        <div><div class="stat-label">Bank</div><div class="stat-value" id="bank-stat" style="font-size:16px">0</div></div>
+        <div style="position:relative"><div class="stat-label">Bank</div><div class="stat-value" id="bank-stat" style="font-size:16px">0</div><span id="liq-flash" class="liq-flash" aria-live="polite"></span></div>
         <div><div class="stat-label">Lives</div><div class="lives-display" id="lives-display"></div></div>
       </div>
     </div>
@@ -1778,6 +1791,10 @@ input:-webkit-autofill:focus{
       <button class="end-link btn-end-session" id="end-btn">END SESSION</button>
     </div>
     <div id="feedback" class="feedback neutral"></div>
+    <div id="margin-call" class="margin-call" role="alert" style="display:none">
+      <div class="mc-text"><strong>MARGIN CALL:</strong> Pledge 8 Bank pts for one last guess. Miss and they're gone permanently.</div>
+      <div class="mc-btns"><button id="mc-accept" class="mc-accept">Pledge 8 pts</button><button id="mc-decline" class="mc-decline">Decline</button></div>
+    </div>
     <div id="etymology" style="display:none">
       <div class="etymology"><div class="ety-label">Etymology</div><div class="ety-body" id="ety-body"></div><div id="ety-example-wrap" style="display:none"><div class="ety-label" style="margin-top:10px">In use</div><div class="ety-example" id="ety-example"></div></div></div>
     </div>
@@ -1842,14 +1859,6 @@ input:-webkit-autofill:focus{
             <button class="rounds-opt" data-r="20">20</button>
           </div>
           <div class="s-note" id="rounds-lock-note"></div>
-        </div>
-        <div class="s-sec">
-          <div class="s-head">Gemini API key <span style="font-size:11px;font-weight:400;color:var(--ink-3)">(for Word Swap Drill)</span></div>
-          <div class="s-row">
-            <input type="password" id="api-key-input" placeholder="AIza&hellip;" style="flex:1">
-            <button id="save-api-btn">Save</button>
-          </div>
-          <div class="s-note">Free key at <a href="https://aistudio.google.com" target="_blank" rel="noopener">aistudio.google.com</a> &mdash; sign in with Google, no card needed.</div>
         </div>
         <div class="s-sec">
           <div class="s-head">Spaced repetition</div>
@@ -2069,8 +2078,6 @@ const loadSRS=()=>{try{return JSON.parse(localStorage.getItem(SRS_KEY)||'{}')}ca
 const saveSRS=d=>{try{localStorage.setItem(SRS_KEY,JSON.stringify(d))}catch{}};
 const loadCfg=()=>{try{return JSON.parse(localStorage.getItem(CFG_KEY)||'{}')}catch{return{}}};
 const saveCfg=d=>{try{localStorage.setItem(CFG_KEY,JSON.stringify(d))}catch{}};
-const getApiKey=()=>loadCfg().apiKey||'';
-const setApiKey=k=>{const c=loadCfg();c.apiKey=k;saveCfg(c)};
 const getStartDiff=()=>{const d=loadCfg().startDiff||'easy';return LEVELS.includes(d)?d:'easy'};
 const setStartDiff=d=>{const c=loadCfg();c.startDiff=d;saveCfg(c)};
 const getTotalRounds=()=>loadCfg().totalRounds||10;
@@ -2204,6 +2211,10 @@ const S={
   precisionBufferUsed:false,
   /* true once the end screen is shown; unlocks the shop for the next run */
   sessionOver:false,
+  /* Margin Call: one per session */
+  marginCallUsed:false,marginPending:false,marginActive:false,
+  /* every word played this session, for the end-screen export */
+  sessionWords:[],
 };
 /* Session modifiers and settings are locked from the first finished round
    until the session ends. */
@@ -2241,7 +2252,6 @@ async function init(){
   S.totalRounds=getTotalRounds();
   setupLives();
   refreshDiffPicker();refreshRoundsBtns();
-  $('api-key-input').value=getApiKey();
   refreshSpeedPicker();
   // Load the words DB before building any queue. Grudge and SRS entries are
   // looked up by word in TIERS, so building them against the inline fallback
@@ -2367,6 +2377,7 @@ function pickWord(){
   }
   setGuessPool();
   S.clue=1;S.hadWrong=false;S.locked=false;
+  S.marginPending=false;S.marginActive=false;hideMarginCall();
   if(S.pitiableActive&&S.pitiableOption==='a'){S.clue=2}
   // Check lexicon for seenBefore
   const lex=loadLexicon(),lk=S.tier+':'+S.word.word;
@@ -2523,18 +2534,19 @@ function updateProgress(){
 }
 function updateBtns(){
   const maxClues=S.word?getClueCount(S.word,getActiveDiff()):5;
-  $('standard-btn').disabled=S.locked||S.guessesLeft<=0;
-  $('premium-btn').disabled=S.locked||S.score<2;
-  $('concede-btn').disabled=S.locked;
-  $('next-clue-btn').disabled=S.locked||S.clue>=maxClues;
-  $('guess').disabled=S.locked;
+  const mc=S.marginPending||S.marginActive;
+  $('standard-btn').disabled=S.locked||S.guessesLeft<=0||S.marginPending;
+  $('premium-btn').disabled=S.locked||S.score<2||mc;
+  $('concede-btn').disabled=S.locked||mc;
+  $('next-clue-btn').disabled=S.locked||S.clue>=maxClues||mc;
+  $('guess').disabled=S.locked||S.marginPending;
   $('round-nav').style.display=S.locked?'flex':'none';
   $('speed-inline').style.display=S.locked?'flex':'none';
   $('kbd-hint').style.display=S.locked?'none':'block';
   $('guess-pool').style.display=S.locked?'none':'flex';
   // buy-life button
   const buyBtn=$('buy-life-btn');
-  if(buyBtn)buyBtn.style.display=(!S.locked&&!S.lifeBought&&S.score>=10&&S.lives<S.maxLives)?'inline-block':'none';
+  if(buyBtn)buyBtn.style.display=(!S.locked&&!S.marginPending&&!S.marginActive&&!S.lifeBought&&S.score>=10&&S.lives<S.maxLives)?'inline-block':'none';
   if(S.locked){
     let label='Next word \u2192';
     if(S.inBonus||S.lives<=0)label='See results \u2192';
@@ -2677,7 +2689,7 @@ function morphMatch(guess,target){
 
 /* ── Guess handlers ── */
 function handleGuess(){
-  if(S.locked||S.guessesLeft<=0)return;
+  if(S.locked||S.guessesLeft<=0||S.marginPending)return;
   startSessionTimer();
   const g=norm($('guess').value);if(!g)return;
   const t=norm(S.word.word);
@@ -2688,18 +2700,54 @@ function handleGuess(){
   if(g===t){flash('good');endRound('correct');return}
   if(morphMatch(g,t)&&g!==t){flash('good');endRound('correct','variant');return}
   if(closeEnough(g,t)){setFb('Very close \u2014 check your spelling.','bad');selectGuessIfDesktop();return}
+  // The Margin Call guess missed: no streak/Double Down effects, it costs the pledge
+  if(S.marginActive){liquidate();return}
   S.guessesLeft--;S.hadWrong=true;$('guess').value='';
   // Relentless: wrong free guess breaks streak
   if(S.equippedCurse==='relentless'){S.streak=0;updateHeader()}
   // Double Down: extra -5 pts on wrong free guess
   if(S.equippedMod==='double_down'){addPts(-5);updateHeader()}
   renderPool();updateBtns();
-  if(S.guessesLeft===0){endRound('missed');return}
+  if(S.guessesLeft===0){if(marginCallEligible()){offerMarginCall();return}endRound('missed');return}
   setFb(`Not quite. ${S.guessesLeft} guess${S.guessesLeft!==1?'es':''} remaining.`,'bad');
   focus();
 }
+/* ── Margin Call ──
+   Offered when the last free guess misses: pledge 8 Bank pts for one more
+   guess. Correct = normal win, Bank untouched. Miss = lose the 8 pts. */
+const MARGIN_PLEDGE=8;
+function marginCallEligible(){return !S.marginCallUsed&&!S.locked&&getBank()>=MARGIN_PLEDGE}
+function offerMarginCall(){
+  S.marginPending=true;stopSpeedTimer();
+  setFb('');$('margin-call').style.display='block';
+  updateBtns();renderPool();
+  try{$('mc-accept').focus({preventScroll:true})}catch{}
+}
+function hideMarginCall(){const m=$('margin-call');if(m)m.style.display='none'}
+function acceptMarginCall(){
+  if(!S.marginPending)return;
+  S.marginPending=false;S.marginActive=true;S.marginCallUsed=true;
+  S.guessesLeft=1;hideMarginCall();
+  renderPool();updateBtns();
+  setFb(`Margin Call accepted \u2014 one last guess. ${MARGIN_PLEDGE} Bank pts on the line.`,'warn');
+  focus();
+}
+function declineMarginCall(){
+  if(!S.marginPending)return;
+  S.marginPending=false;hideMarginCall();
+  endRound('missed');
+}
+function liquidate(){
+  S.guessesLeft=0;S.hadWrong=true;$('guess').value='';
+  saveBank(Math.max(0,getBank()-MARGIN_PLEDGE));
+  updateBankDisplay();
+  const bs=$('bank-stat'),lf=$('liq-flash');
+  if(bs){bs.classList.remove('liquidated');void bs.offsetWidth;bs.classList.add('liquidated');setTimeout(()=>bs.classList.remove('liquidated'),1600)}
+  if(lf){lf.textContent='LIQUIDATION';lf.classList.remove('show');void lf.offsetWidth;lf.classList.add('show');setTimeout(()=>lf.classList.remove('show'),1800)}
+  endRound('missed');
+}
 function handlePremium(){
-  if(S.locked)return;
+  if(S.locked||S.marginPending||S.marginActive)return;
   startSessionTimer();
   if(S.score<2){setFb('Need at least 2 pts to use Extra Guess.','warn');return}
   const g=norm($('guess').value);if(!g)return;
@@ -2712,8 +2760,9 @@ function handlePremium(){
   setFb('Not quite \u2014 the 2 pts are spent. Try again, take another clue, or concede.','bad');
   focus();
 }
-function handleConcede(){if(S.locked)return;startSessionTimer();S.concedeCount++;endRound('conceded');}
+function handleConcede(){if(S.locked||S.marginPending||S.marginActive)return;startSessionTimer();S.concedeCount++;endRound('conceded');}
 function handleNextClue(){
+  if(S.marginPending||S.marginActive)return;
   const maxClues=getClueCount(S.word,getActiveDiff());
   if(S.locked||S.clue>=maxClues)return;
   startSessionTimer();
@@ -2726,6 +2775,7 @@ function handleNextClue(){
 /* ── End round ── */
 function endRound(outcome,subtype){
   S.locked=true;S.played++;stopSpeedTimer();
+  S.marginPending=false;S.marginActive=false;hideMarginCall();
   // A bought buff lasts one session: once the first round is played, clear the
   // saved copy so the next session (Play again or a reload) doesn't get it free.
   if(S.played===1&&S.equippedMod)saveEquipped('');
@@ -2737,6 +2787,7 @@ function endRound(outcome,subtype){
   if(S.equippedCurse==='speed_run')fv+=3;
   // Vow effects on fv
   const w=S.word;
+  S.sessionWords.push({word:w.word,result:outcome==='correct'?'solved':outcome,def:getDefClue(w)});
   if(outcome==='correct'){
     // Mnemonic Mastery archive: +2 for previously struggled words
     const archive=loadArchive();
@@ -2916,15 +2967,23 @@ function showEnd(){
     saveHistory(h);
   }
   function scClick(l,v,metric){return `<div class="stat-card clickable" data-stat="${metric}" role="button" tabindex="0" title="Click for history"><div class="stat-card-label">${l}</div><div class="stat-card-value">${v}</div></div>`}
-  end.innerHTML=`<div class="end-title">${esc(title)}</div><div class="end-sub">${S.played} runs \u00b7 ${acc}% solved \u00b7 ${scoreDisplay} pts</div>${hiNote}${vowNote}<div class="stats-grid">${scClick('Score',scoreDisplay,'score')}${scClick('Solved',S.solved+'/'+S.played,'acc')}${scClick('First-clue wins',S.perfect,'perfect')}${scClick('Best streak',S.best,'best')}${grudgeStat}</div><div style="text-align:center;margin-bottom:1.25rem"><button class="btn-ghost" id="view-history-btn" style="font-size:13px">📊 View full stats history</button></div><div class="lvl-pills">${lp}</div>${buildChart()}${tf}${wh}<div class="restart-row" style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;"><button class="btn-ghost" onclick="openModal('shop-panel');renderShop()" style="font-size:13px">&#9881; Configure next run</button><button class="btn-primary" id="restart-btn" style="min-width:140px">&#9654; Play again</button></div>`;
+  end.innerHTML=`<div class="end-title">${esc(title)}</div><div class="end-sub">${S.played} runs \u00b7 ${acc}% solved \u00b7 ${scoreDisplay} pts</div>${hiNote}${vowNote}<div class="stats-grid">${scClick('Score',scoreDisplay,'score')}${scClick('Solved',S.solved+'/'+S.played,'acc')}${scClick('First-clue wins',S.perfect,'perfect')}${scClick('Best streak',S.best,'best')}${grudgeStat}</div><div style="text-align:center;margin-bottom:1.25rem"><button class="btn-ghost" id="view-history-btn" style="font-size:13px">📊 View full stats history</button>${S.sessionWords.length?'<button class="btn-ghost" id="copy-session-btn" style="font-size:13px;margin-left:8px">Copy session words</button>':''}</div><div class="lvl-pills">${lp}</div>${buildChart()}${tf}${wh}<div class="restart-row" style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;"><button class="btn-ghost" onclick="openModal('shop-panel');renderShop()" style="font-size:13px">&#9881; Configure next run</button><button class="btn-primary" id="restart-btn" style="min-width:140px">&#9654; Play again</button></div>`;
   end.querySelectorAll('.stat-card.clickable[data-stat]').forEach(c=>{
     c.addEventListener('click',()=>openHistory(c.dataset.stat));
     c.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openHistory(c.dataset.stat)}});
   });
   const vhb=$('view-history-btn');if(vhb)vhb.onclick=()=>openHistory('score');
+  const csb=$('copy-session-btn');if(csb)csb.onclick=()=>copySessionWords(csb);
   $('restart-btn').onclick=restart;
 }
 
+/* One line per word played this session: word (result): short definition */
+function copySessionWords(btn){
+  const text=S.sessionWords.map(x=>`${x.word} (${x.result}): ${String(x.def||'').replace(/^Means:\s*/,'')}`).join('\n');
+  const done=label=>{btn.textContent=label;setTimeout(()=>btn.textContent='Copy session words',1600)};
+  if(!navigator.clipboard){done('Copy not supported');return}
+  navigator.clipboard.writeText(text).then(()=>done('Copied'),()=>done('Copy failed'));
+}
 function endSession(){closeAllModals();if(S.played===0&&!confirm('No rounds played — end anyway?'))return;showEnd()}
 
 function restart(){
@@ -2944,7 +3003,9 @@ function restart(){
     grudgesSolved:0,grudgesAttempted:0,concedeCount:0,
     pitiable:false,pitiableActive:false,pitiableOption:null,trainingWord:null,
     streakShielded:false,safetyMissCount:0,lifelinesUsed:0,llRevealActive:false,
-    relentlessBonusEarned:false,precisionBufferUsed:false});
+    relentlessBonusEarned:false,precisionBufferUsed:false,
+    marginCallUsed:false,marginPending:false,marginActive:false,sessionWords:[]});
+  hideMarginCall();
   S.equippedCurse=getEquippedCurse();
   $('ll-reveal-banner').style.display='none';
   S.bank=getBank();updateBankDisplay();
@@ -2963,32 +3024,54 @@ function restart(){
 
 /* ── Word Swap ── */
 function renderSwap(){
-  const area=$('word-swap-area');area.style.display='block';
-  if(!getApiKey()&&!pickStoredSwap(S.word)){area.innerHTML=`<div class="word-swap"><div class="ws-label">Word Swap Drill</div><p class="ws-no-key">Add a Gemini API key in \u2699 Settings to unlock contextual practice sentences.</p></div>`;return}
-  area.innerHTML=`<div class="word-swap"><div class="ws-label">Word Swap Drill</div><button id="ws-start" style="margin-top:4px">Generate sentence</button></div>`;
+  const area=$('word-swap-area');
+  // Words without stored swap sentences (e.g. the built-in offline list) get no drill.
+  if(!pickStoredSwap(S.word)){area.innerHTML='';area.style.display='none';return}
+  area.style.display='block';
+  area.innerHTML=`<div class="word-swap"><div class="ws-label">Word Swap Drill</div><button id="ws-start" style="margin-top:4px">Start drill</button></div>`;
   $('ws-start').onclick=startSwap;
 }
-async function startSwap(){
+function startSwap(){
   const area=$('word-swap-area');
-  area.innerHTML=`<div class="word-swap"><div class="ws-label">Word Swap Drill</div><div style="font-size:14px;color:var(--ink-2)"><span class="spinner"></span>Generating\u2026</div></div>`;
-  const w=S.word.word,d=getDefClue(S.word);
-  const sent=await fetchSwap(w,d);
-  if(!sent){area.innerHTML=`<div class="word-swap"><div class="ws-label">Word Swap Drill</div><p class="ws-no-key">Couldn't reach the API. Check your key in \u2699 Settings.</p></div>`;return}
-  const m=sent.match(/\[([^\]]+)\]/);
-  if(!m){area.innerHTML=`<div class="word-swap"><div class="ws-label">Word Swap Drill</div><p class="ws-no-key">Unexpected format. <button class="ws-skip" id="ws-retry">Retry</button></p></div>`;$('ws-retry').onclick=startSwap;return}
+  const w=S.word.word,key=S.tier+':'+w;
+  const sent=takeSwap(S.word);
+  if(!sent){area.innerHTML='';area.style.display='none';return}
   const disp=swapHTML(sent);
   area.innerHTML=`<div class="word-swap"><div class="ws-label">Word Swap Drill</div><div class="ws-sentence">${disp}</div><p class="ws-hint">Replace the underlined phrase with the word you just learned.</p><div class="ws-input-row"><input type="text" id="ws-in" placeholder="Your word\u2026" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" inputmode="text" enterkeyhint="done" style="font-family:var(--serif);font-size:16px"><button id="ws-check">Check</button></div><div id="ws-fb" class="ws-fb"></div><button class="ws-skip" id="ws-skip">Skip</button></div>`;
-  $('ws-check').onclick=()=>checkSwap(w);
+  $('ws-check').onclick=()=>checkSwap(w,key);
+  // Skip just closes the drill: no Lexicon, SRS or Grudge change.
   $('ws-skip').onclick=()=>area.style.display='none';
-  $('ws-in').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();checkSwap(w)}};
+  $('ws-in').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();checkSwap(w,key)}};
   // Auto-focus only on desktop; on touch the player taps the input to open the keyboard.
   if(!isTouchDevice()){ setTimeout(()=>$('ws-in').focus(),40); }
 }
-function checkSwap(target){
-  const inp=norm($('ws-in').value),fb=$('ws-fb');if(!inp)return;
-  if(inp===norm(target)||morphMatch(inp,norm(target))){fb.className='ws-fb good';fb.textContent=`Well done \u2014 "${target}" fits perfectly.`;$('ws-check').disabled=true;$('ws-in').disabled=true}
-  else if(closeEnough(inp,norm(target))){fb.className='ws-fb bad';fb.textContent='Almost \u2014 check your spelling.';if(!isTouchDevice()){try{$('ws-in').select()}catch{}}}
-  else{fb.className='ws-fb bad';fb.textContent=`Not quite \u2014 the word is "${target}".`;$('ws-check').disabled=true;$('ws-in').disabled=true}
+function checkSwap(target,key){
+  const inp=norm($('ws-in').value),fb=$('ws-fb');if(!inp||$('ws-in').disabled)return;
+  const t=norm(target);
+  if(inp===t||morphMatch(inp,t)){
+    fb.className='ws-fb good';fb.textContent=`Well done \u2014 "${target}" fits perfectly.`;
+    $('ws-check').disabled=true;$('ws-in').disabled=true;
+    recordDrill(key,true);
+  }
+  else if(closeEnough(inp,t)){fb.className='ws-fb bad';fb.textContent='Almost \u2014 check your spelling.';if(!isTouchDevice()){try{$('ws-in').select()}catch{}}}
+  else{
+    fb.className='ws-fb bad';fb.textContent=`Not quite \u2014 the word is "${target}". It's on your grudge list now.`;
+    $('ws-check').disabled=true;$('ws-in').disabled=true;
+    recordDrill(key,false);
+  }
+}
+/* Drill result: a pass marks the Lexicon entry as drilled and boosts SRS; a
+   fail puts the word on the Grudge List and brings it back sooner. */
+function recordDrill(key,passed){
+  const ci=key.indexOf(':');if(ci<0)return;
+  if(passed){
+    const lex=loadLexicon();
+    if(lex[key]){lex[key].drilled=true;lex[key].drillDate=Date.now();saveLexicon(lex)}
+    scheduleWord(key,'good');
+  } else {
+    addToGrudge({tier:key.slice(0,ci),word:key.slice(ci+1)});
+    scheduleWord(key,'miss');
+  }
 }
 /* ── Stored sentences (words.json `sentences`) ── */
 function wordSentences(w,type){return Array.isArray(w&&w.sentences)?w.sentences.filter(x=>x&&x.type===type&&typeof x.text==='string'):[]}
@@ -3005,28 +3088,11 @@ function showReveal(w){
 }
 /* Model output is untrusted: escape all of it, then mark up the [bracketed] phrase. */
 function swapHTML(sent){return esc(sent).replace(/\[([^\]]+)\]/,(_,p)=>`<span class="ws-bracket">${p}</span>`)}
-async function fetchSwap(word,def){
-  // Stored sentences from words.json: no API call, works offline.
-  const stored=S.word&&S.word.word===word?pickStoredSwap(S.word,S.lastSwap):null;
-  if(stored){S.lastSwap=stored;return stored}
-  const k=getApiKey();if(!k)return null;
-  // Snapshot the current word so a slow response for an old word can't write
-  // into a newer word's UI.
-  const wordAtRequest=word;
-  const prompt=`You are helping someone practice vocabulary. The word is "${word}" (${def}).\n\nWrite a single natural sentence using a vague phrase where "${word}" would fit better. Wrap the generic phrase in [square brackets]. Return ONLY the sentence.\n\nExample for "ephemeral": The [short-lived] beauty of the market stalls drew tourists all summer.`;
-  try{
-    // gemini-1.5-flash was retired in 2025; gemini-2.5-flash-lite is the GA
-    // low-latency replacement. Pass the API key in a header so it doesn't
-    // leak into URLs / referrers / logs.
-    const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent',{
-      method:'POST',
-      headers:{'Content-Type':'application/json','x-goog-api-key':k},
-      body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{maxOutputTokens:90,temperature:0.75}})
-    });
-    if(!r.ok)return null;
-    if(S.word&&S.word.word!==wordAtRequest)return null;
-    const d=await r.json();return d.candidates?.[0]?.content?.parts?.[0]?.text?.trim()||null;
-  }catch{return null}
+/* Next stored swap sentence for a word, avoiding the one shown last. */
+function takeSwap(w){
+  const sent=pickStoredSwap(w,S.lastSwap);
+  if(sent)S.lastSwap=sent;
+  return sent;
 }
 
 /* ── Modal helpers ── */
@@ -3038,7 +3104,6 @@ function toggleSettings(){
   if(isModalOpen('settings-panel')){closeAllModals();return;}
   openModal('settings-panel');
   refreshDiffPicker();refreshRoundsBtns();
-  $('api-key-input').value=getApiKey();
   const s=loadSRS(),n=Date.now();
   const srsNote=$('srs-note');
   if(srsNote){
@@ -3140,7 +3205,7 @@ function renderLexicon(){
   const fmt=d=>new Date(d).toLocaleDateString('en-US',{month:'short',day:'numeric'});
   $('lex-list').innerHTML=entries.map(e=>{
     const stars=Array.from({length:3},(_,i)=>`<span class="m-star${i<Math.min(e.count,3)?' lit':''}">${i<Math.min(e.count,3)?'\u2605':'\u2606'}</span>`).join('');
-    return `<div class="lex-entry"><div class="lex-word">${esc(e.word)}</div><div class="lex-def">${esc(e.def.replace(/^Means:\s*/,''))}</div><div class="lex-meta"><div>${fmt(e.date)}</div><div>${stars}</div></div></div>`;
+    return `<div class="lex-entry"><div class="lex-word">${esc(e.word)}</div><div class="lex-def">${esc(e.def.replace(/^Means:\s*/,''))}</div><div class="lex-meta"><div>${fmt(e.date)}</div><div>${stars}</div>${e.drilled?'<div class="lex-drilled" title="Passed the Word Swap Drill">Drilled</div>':''}</div></div>`;
   }).join('');
 }
 function toggleLexicon(){
@@ -3262,8 +3327,8 @@ function updateBankDisplay(){
 function updateLifelinesBar(){
   const bar=$('lifelines-bar');if(!bar)return;
   const lifelines=Object.entries(MODS).filter(([,m])=>m.type==='lifeline');
-  if(S.locked||S.sessionOver||S.lifelinesUsed>=2){bar.style.display='none';return}
-  const affordable=lifelines.filter(([k,m])=>m.cost<=getBank());
+  if(S.locked||S.sessionOver||S.lifelinesUsed>=2||S.marginPending||S.marginActive){bar.style.display='none';return}
+  const affordable=lifelines.filter(([k,m])=>m.cost<=getBank()&&(k!=='context_flare'||pickStoredSwap(S.word)));
   if(!affordable.length){bar.style.display='none';return}
   const rem=2-S.lifelinesUsed;
   bar.innerHTML=`<div class="lifelines-bar"><div class="lifelines-bar-label">Lifelines (${rem} remaining)</div><div class="lifelines-bar-btns">${affordable.map(([k,m])=>`<button class="ll-btn" data-mod="${k}">${m.name} · ${m.cost}pts</button>`).join('')}</div></div>`;
@@ -3349,6 +3414,8 @@ function handleModClick(key){
   const bank=getBank();
   if(m.type==='lifeline'){
     if(S.lifelinesUsed>=2){alert('Max 2 lifelines per session.');return}
+    if(S.marginPending||S.marginActive){alert('Lifelines are off during a Margin Call.');return}
+    if(key==='context_flare'&&S.word&&!pickStoredSwap(S.word)){alert('No practice sentence for this word.');return}
     if(bank<m.cost){alert(`Need ${m.cost} pts. Current bank: ${bank} pts.`);return}
     if(!S.locked&&!S.sessionOver&&S.word)useLifeline(key);
     else alert('Lifelines can only be used during an active round (before answering).');
@@ -3382,19 +3449,14 @@ function useLifeline(key){
     setFb(`First 3 letters: ${hint}\u2026`,'neutral');
   } else if(key==='context_flare'){
     const area=$('word-swap-area');area.style.display='block';
-    area.innerHTML=`<div class="word-swap"><div class="ws-label">Context Flare (hint)</div><div style="font-size:14px;color:var(--ink-2)"><span class="spinner"></span>Generating hint\u2026</div></div>`;
-    const d=getDefClue(S.word);
-    fetchSwap(S.word.word,d).then(sent=>{
-      if(!sent){area.innerHTML=`<div class="word-swap"><div class="ws-label">Context Flare</div><p class="ws-no-key">Couldn't fetch hint. API key needed in Settings.</p></div>`;return}
-      const m2=sent.match(/\[([^\]]+)\]/);
-      const disp=swapHTML(sent);
-      area.innerHTML=`<div class="word-swap"><div class="ws-label">Context Flare (hint)</div><div class="ws-sentence">${disp}</div><p style="font-size:12px;color:var(--ink-3)">The word fits where the underlined phrase is.</p></div>`;
-    });
+    const sent=takeSwap(S.word);
+    area.innerHTML=`<div class="word-swap"><div class="ws-label">Context Flare (hint)</div><div class="ws-sentence">${swapHTML(sent||'')}</div><p style="font-size:12px;color:var(--ink-3)">The word fits where the underlined phrase is.</p></div>`;
   } else if(key==='free_pass'){
     S.locked=true;S.played++;S.roundsAt[S.difficulty]=(S.roundsAt[S.difficulty]||0)+1;
     if(S.played===1&&S.equippedMod)saveEquipped(''); // buff used up (see endRound)
     // Free Pass: add to review list so player can study it
     S.wrongWords.push({word:S.word.word,tier:S.tier,def:getDefClue(S.word),ety:S.word.etymology,out:'passed'});
+    S.sessionWords.push({word:S.word.word,result:'passed',def:getDefClue(S.word)});
     updateHeader();updateProgress();
     setFb('Word skipped via Free Pass \u2014 added to review list.','neutral');
     showReveal(S.word);
@@ -3419,12 +3481,13 @@ $('theme-toggle').onclick=toggleTheme;
 $('end-btn').onclick=endSession;
 $('pity-a').onclick=()=>handlePityChoice('a');
 $('pity-b').onclick=()=>handlePityChoice('b');
+$('mc-accept').onclick=acceptMarginCall;
+$('mc-decline').onclick=declineMarginCall;
 $('buy-life-btn').onclick=()=>{
   if(S.score<10||S.lifeBought||S.lives>=S.maxLives)return;
   S.score=Math.max(0,S.score-10);S.lives++;S.lifeBought=true;
   renderLives();updateHeader();updateBtns();setFb('Life purchased \u2014 back in the fight.','neutral');
 };
-$('save-api-btn').onclick=()=>{setApiKey($('api-key-input').value.trim());$('save-api-btn').textContent='Saved \u2713';setTimeout(()=>$('save-api-btn').textContent='Save',1800)};
 
 // Rounds
 document.querySelectorAll('.rounds-opt').forEach(b=>b.onclick=()=>{
