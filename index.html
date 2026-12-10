@@ -2318,7 +2318,13 @@ async function loadWordsDB(){
   try{const c=localStorage.getItem(WORDS_CACHE_KEY);if(c)cached=JSON.parse(c).data}catch{}
   if(cached){
     applyWordData(cached);
-    fetchWordsDB().catch(e=>console.warn('Word database refresh:',e.message));
+    fetchWordsDB().then(fresh=>{
+      // If the list changed and the player hasn't started yet, switch to the
+      // fresh list now so updates show on this load, not the next one.
+      const untouched=S.played===0&&!_sessionStart&&!S.locked&&!$('guess').value;
+      if(!untouched||JSON.stringify(fresh)===JSON.stringify(cached))return;
+      applyWordData(fresh);rebuildQueues();loadReviewQueue();pickWord();render();
+    }).catch(e=>console.warn('Word database refresh:',e.message));
     return;
   }
   try{applyWordData(await fetchWordsDB())}
