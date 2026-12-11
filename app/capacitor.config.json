@@ -1,0 +1,8 @@
+{
+  "appId": "io.github.cnick23.wordpinpoint",
+  "appName": "Word Pinpoint",
+  "webDir": "www",
+  "android": {
+    "adjustMarginsForEdgeToEdge": "force"
+  }
+}
